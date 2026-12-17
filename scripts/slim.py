@@ -937,27 +937,34 @@ def cmd_restore(args):
     if not mf.is_file():
         sys.exit("没有 manifest.json: %s" % bdir)
     m = json.loads(mf.read_text("utf-8"))
-    n_back = n_del = n_changed = 0
+    n_back = n_del = 0
+    conflicts = []
     for e in m["entries"]:
         p = Path(e["path"])
-        cur = read_text(p) if p.exists() else None
-        if cur is not None and sha1(cur.encode("utf-8")) != e.get("after_sha1"):
-            n_changed += 1
-        if e.get("existed"):
+        if not p.exists() and not p.is_symlink() and not e["existed"]:
+            continue
+        cur = None if p.is_symlink() or not p.is_file() else read_text(p)
+        current = sha1(cur.encode("utf-8")) if cur is not None else None
+        if current and e["existed"] and current == e.get("before_sha1"):
+            continue
+        if not current or current != e.get("after_sha1"):
+            conflicts.append(p)
+            continue
+        if e["existed"]:
             src = bdir / e["backup"]
-            p.parent.mkdir(parents=True, exist_ok=True)
             tmp = p.with_name(p.name + ".slim-tmp")
             shutil.copy2(src, tmp)
             os.replace(tmp, p)
             n_back += 1
-        elif p.exists():
-            p.unlink()  # 当时是 apply 新建的文件
+        else:
+            p.unlink()
             n_del += 1
     print("已还原 %d 个文件，删除 apply 新建的 %d 个文件" % (n_back, n_del))
-    if n_changed:
-        print("注意: 其中 %d 个文件在 apply 之后又被改过，已被备份内容覆盖" % n_changed)
-    print("请完全退出并重启 WorkBuddy。")
-    return 0
+    for path in conflicts:
+        print("冲突，保留现状：", path)
+    if n_back or n_del:
+        print("请完全退出并重启 WorkBuddy。")
+    return 1 if conflicts else 0
 
 
 # --------------------------------------------------------------------------- 入口

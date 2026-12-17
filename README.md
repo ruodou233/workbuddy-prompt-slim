@@ -4,9 +4,9 @@
 
 ## 它解决什么问题
 
-WorkBuddy 每次会话都会往模型上下文注入大量平台提示词：人格设定、安全条款、工作流说教、引导和营销文案，外加各种模板片段。想只留下自己设计的内容、环境事实和工具接口协议，就得去改这些文件。
+WorkBuddy 升级可能更新模板和工具协议。这个工具能对照已保存的配置列出差异、预演应用并恢复原件。
 
-难点在于应用一升级，所有这些文件被整体覆盖，手工改的全部作废。这个工具把「改成什么样」存成一份配置目录，升级之后一条命令重放，并做验证。
+待重放不等于应该覆盖。先在副本判断新版是否新增技能入口、权限限制、模式分支或工具参数；模板能编译不代表这些行为仍然有效。
 
 作者自己的实测（WorkBuddy 5.9.3）：主会话系统提示词从约 19,600 字符压到约 550 字符；另外每次会话会整份注入 SOUL.md、IDENTITY.md 两份默认人格模板（约 2,600 字符），技能列表里也混着几十个推荐、引导类内置技能。这些都可以写进配置，一次处理、升级后重放。
 
@@ -35,7 +35,7 @@ python3 $S capture --profile profile
 #    有原版备份目录时（按绝对路径镜像、只含被改过的文件），只存改过的项：
 python3 $S capture --profile profile --baseline /path/to/backup
 
-# 3. 升级之后：预演 -> 重放 -> 验证
+# 3. 升级之后：在副本比对并审定配置，再预演、重放和验证
 python3 $S apply  --profile profile --dry-run
 python3 $S apply  --profile profile
 python3 $S verify --profile profile
@@ -54,7 +54,7 @@ python3 $S restore ~/.workbuddy-slim/backups/<时间戳>
 - `capture`：把当前状态存成配置目录（见下）。必留清单 `required.txt` 已存在时不覆盖，保留你的手改。
 - `apply`：内容相同的跳过；要改的先整批备份再写入；最后报告已改、配置里有但当前版本找不到目标的、当前版本有但配置里没有的（未审）。
 - `verify`：① 全部模板和片段试编译（优先用应用自带的 nunjucks，找不到 node 就退化为标签配对检查），并检查 `include` 指向的片段存在；② `required.txt` 每一项都还在；③ 配置与当前安装一致（升级后忘了 `apply` 会在这里露出来）；④ 读 `~/.workbuddy/traces` 里最近一次生成的输入，报告系统消息字符数，在系统消息和第一条 user 消息的 user-context 块（SOUL.md 等身份文件注入在这里）里检查有没有原版特征串。有问题返回非零退出码。
-- `restore`：按备份目录里的 `manifest.json` 把原件放回去，`apply` 新建的文件会被删掉。
+- `restore`：按备份目录里的 `manifest.json` 只还原仍与精简结果一致的文件（包括删除未再改动的新增文件）。冲突项保留现状并列出路径，其他项照常处理，存在冲突时退出码为 1。
 
 ### 配置目录
 
@@ -73,7 +73,7 @@ profile/
 
 配置目录里是你自己精简后的文本，可能含有原版提示词的片段，所以仓库默认忽略 `profile/`，请不要提交。格式示例见 `profile.example/`。
 
-## 自动重放（模板，未安装）
+## 自动重放（仅供已审定的固定版本参考，未安装）
 
 `scripts/watch-update.sh` 依次跑 `apply`、`verify`，再用 `osascript` 发一条通知（「已重放，请重启 WorkBuddy 生效」或「验证失败，看日志」）。`scripts/com.local.workbuddy-prompt-slim.plist.template` 是对应的 launchd 模板，用 `WatchPaths` 监视 `Info.plist`（升级）和 `~/.workbuddy/settings.json`（作者实测：应用启动时会把 skillOverrides 改回默认）。仓库里只有模板，不会替你安装。想启用的话：
 
