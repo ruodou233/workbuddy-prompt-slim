@@ -744,6 +744,8 @@ def parse_messages(ti: str):
     """toolInput 是 JSON 数组字符串，可能被截断：逐个解析完整的元素。"""
     msgs, dec = [], json.JSONDecoder()
     i = ti.find("[") + 1
+    if not i:
+        return [], False
     n = len(ti)
     complete = False
     while i < n:
@@ -767,7 +769,7 @@ def content_text(c) -> str:
     if isinstance(c, str):
         return c
     if isinstance(c, list):
-        return "".join(x.get("text", "") for x in c if isinstance(x, dict))
+        return "".join(x["text"] for x in c if isinstance(x, dict) and isinstance(x.get("text"), str))
     return ""
 
 
@@ -777,10 +779,165 @@ _USER_CTX = re.compile(r'<system-reminder data-role="user-context">.*?</system-r
 UTILITY_AGENTS = {"contentAnalyzer", "terminalTitleGenerator"}
 
 
-def latest_generation(ctx: Ctx, max_files=40):
-    """在最近的 trace 文件里找最后一次主会话 generation 的输入（跳过小工具子代理）。返回 dict 或 None。"""
+# 按入口查静态证据。只求值 workMode 的简单比较，其他条件保留为未知。
+_MODES = ("ask", "plan", "craft", "expert")
+_PLUGIN = "bundle/resources/plugins/workbuddy-builtin/"
+_MEMORY = ("ClawMemory_1", "ClawMemory_2", "ClawMemory_3", "WorkingMemoryContent",
+           "UserLocalMemoryContent", "UserMemoryContent")
+_SIGNALS = {
+    "skills": r"Skill tool's catalog|call (?:the )?Skill tool",
+    "install": r"\bsearch_and_install_skills\b",
+    "tools": r"<tool_use>",
+    "design_tools": r"<tool_and_skill_principles>",
+    "files": r"<personal_files_safety>",
+    "read_only": r"read-only tools|只读工具",
+    "mode": r"<working_modes>|\{\{\s*workMode\s*\}\}",
+    "local": r"agent-memory\.md",
+    "plan_guard": r"must not make any edits",
+    **{name: r"\{\{-?\s*" + name + r"\b" for name in _MEMORY + ("ToolResultPresentationPrompt",)},
+}
+
+
+def mode_condition(expr, mode):
+    for op, fn in ((" or ", any), (" and ", all)):
+        if op in expr:
+            parts = [mode_condition(x.strip(), mode) for x in expr.split(op)]
+            if None in parts:
+                return None
+            return fn(parts)
+    m = re.fullmatch(r"""workMode\s*([!=]=)\s*(["'])(\w+)\2""", expr)
+    if m:
+        return (mode == m[3]) == (m[1] == "==")
+    return None
+
+
+def branch_chunks(text, mode):
+    """返回（正文或 include 标签, 是否依赖未决条件）。从不运行模板中的代码。"""
+    text = re.sub(r"\{#.*?#\}", "", text, flags=re.S)
+    stack = []
+    active, pos = True, 0
+    for m in _TAG.finditer(text):
+        tag = m[2]
+        if not tag:
+            continue
+        if active is not False:
+            yield text[pos:m.start()], active is None
+        pos = m.end()
+        if tag == "if":
+            stack.append((active, active))
+        if tag in ("if", "elif", "else") and stack:
+            parent, free = stack[-1]
+            cond = True if tag == "else" else mode_condition(m[3].strip(), mode)
+            active = False if cond is False or free is False else (None if cond is None else free)
+            remaining = False if cond is True or free is False else (None if cond is None else free)
+            stack[-1] = (parent, remaining)
+        elif tag == "endif" and stack:
+            active, _ = stack.pop()
+        elif tag in ("include", "from", "import", "extends") and active is not False:
+            yield m[0], active is None
+    if active is not False:
+        yield text[pos:], active is None
+
+
+def entry_evidence(pool, root, mode):
+    """应用包、缓存和市场各自解析，避免另一份同名片段替当前入口作证。"""
+    direct, conditional, unresolved = set(), set(), set()
+    source = root.split("/", 1)[0]
+    seen = set()
+
+    def walk(key, uncertain=False):
+        if (key, uncertain) in seen:
+            return
+        seen.add((key, uncertain))
+        if key not in pool:
+            unresolved.add(key)
+            return
+        for chunk, pending in branch_chunks(pool[key], mode):
+            pending = pending or uncertain
+            if chunk.startswith("{%"):
+                ref = _INC.match(chunk)
+                if not ref or not re.match(r"\{%-?\s*include\b", chunk):
+                    unresolved.add("dynamic")
+                    continue
+                rel = ref[1]
+                if source != "cache":
+                    rel = re.sub(r"^(interactionmode|welcomemode)-([^/]+)/", r"\1/\2/", rel)
+                prefix = _PLUGIN if source == "bundle" else source + "/"
+                walk(prefix + rel, pending)
+                continue
+            observed = conditional if pending else direct
+            observed.update(k for k, pat in _SIGNALS.items() if re.search(pat, chunk, re.I))
+
+    walk(root)
+    return {"present": sorted(direct), "conditional": sorted(conditional - direct),
+            "unresolved": sorted(unresolved)}
+
+
+def mode_evidence(pool, product):
+    roots = {k[5:]: t for k, t in pool.items() if k.startswith("file:")}
+    roots.update({"prompt:" + x["name"]: x["template"] for x in (product or {}).get("prompts", [])
+                  if x.get("name") and isinstance(x.get("template"), str)})
+    modes = {}
+    for mode in _MODES:
+        entries = {}
+        for key in roots:
+            if key.endswith("/prompt.tpl") and re.search(r"/welcomemode[-/](work|code|design)/", key):
+                entries[key] = entry_evidence(roots, key, mode)
+            elif key.startswith("bundle/resources/templates/workbuddy-"):
+                name = key.rsplit("/", 1)[1]
+                if name.startswith("workbuddy-" + mode + "-") or (mode == "craft" and name == "workbuddy-prompt.tpl"):
+                    entries[key] = entry_evidence(roots, key, mode)
+        if mode == "plan":
+            key = "prompt:system-reminder-planmode"
+            entries[key] = entry_evidence(roots, key, mode)
+        modes[mode] = entries
+    return modes
+
+
+def timestamp(value):
+    try:
+        when = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return when.timestamp() if when.tzinfo else None
+    except (TypeError, ValueError, AttributeError, OSError, OverflowError):
+        return None
+
+
+def newest_template(ctx):
+    paths = list(ctx.file_targets().values()) + [ctx.product_json]
+    paths.extend(pd / name for pd in ctx.personal_dirs() for name in PERSONAL_FILES)
+    return max((p.stat().st_mtime for p in paths if p.is_file()), default=None)
+
+
+def generation_sample(sp, newest, markers):
+    ti = sp["toolInput"]
+    if not isinstance(ti, str):
+        ti = json.dumps(ti, ensure_ascii=False)
+    msgs, complete = parse_messages(ti)
+    sysmsgs = [m for m in msgs if isinstance(m, dict) and m.get("role") == "system"]
+    systext = "\n".join(content_text(m.get("content")) for m in sysmsgs)
+    attrs = sp.get("attributes") or {}
+    trunc = not complete or bool(attrs.get("tracePayloadTruncated") and
+                                 "toolInput" in (attrs.get("tracePayloadTruncatedFields") or ["toolInput"]))
+    user = next((m for m in msgs if isinstance(m, dict) and m.get("role") == "user"), {})
+    uc = _USER_CTX.search(content_text(user.get("content")))
+    uctext = uc.group(0) if uc else ""
+    scope = systext + "\n" + uctext if sysmsgs else ti
+    started = sp.get("startedAt")
+    t0 = timestamp(started)
+    stale = t0 < newest if t0 is not None and newest is not None else None
+    return {
+        "started_at": started if t0 is not None else None, "stale": stale, "truncated": trunc,
+        "system_chars": len(systext) if systext.strip() else None, "system_messages": len(sysmsgs),
+        "context_chars": len(uctext), "input_chars": len(ti),
+        "placeholders": [name for name in _MEMORY if name in systext],
+        "marker_hits": [i for i, marker in enumerate(markers) if marker in scope],
+    }
+
+
+def latest_generation(ctx, markers, newest, max_files=40):
+    """按生成时间选样，另记最近一条完整样本。只保留统计信息，避免存放会话原文。"""
+    last, valid = None, None
     for p in trace_files(ctx)[:max_files]:
-        last = None
         names, gens = {}, []
         try:
             with open(p, encoding="utf-8", errors="replace") as f:
@@ -791,40 +948,58 @@ def latest_generation(ctx: Ctx, max_files=40):
                         d = json.loads(ln)
                     except ValueError:
                         continue
-                    sp = d.get("span") or {}
+                    sp = d.get("span") if isinstance(d, dict) else None
+                    if not isinstance(sp, dict):
+                        continue
                     if sp.get("spanId"):
                         names[sp["spanId"]] = sp.get("name")
                     if sp.get("name") == "generation" and sp.get("toolInput"):
-                        gens.append(sp)
+                        gens.append((sp.get("parentId"), generation_sample(sp, newest, markers)))
         except OSError:
             continue
-        # 父 span 的结束行可能写在子 span 之后，所以读完整个文件再按父名过滤
-        for sp in gens:
-            if names.get(sp.get("parentId")) not in UTILITY_AGENTS:
-                last = sp
-        if last:
-            ti = last["toolInput"]
-            if not isinstance(ti, str):
-                ti = json.dumps(ti, ensure_ascii=False)
-            return {"file": p, "span": last, "input": ti}
-    return None
+        # 父 span 的结束行可能写在子 span 之后
+        for parent, sample in gens:
+            if names.get(parent) in UTILITY_AGENTS:
+                continue
+            t = timestamp(sample["started_at"])
+            if last is None or (t is not None and t >= last[0]):
+                last = (t if t is not None else float("-inf"), p, sample)
+            if t is not None and not sample["truncated"] and sample["system_chars"]:
+                if valid is None or t > valid[0]:
+                    valid = (t, sample["started_at"])
+    if not last:
+        return None, None
+    last[2]["latest_complete_at"] = valid[1] if valid else None
+    return last[1], last[2]
 
 
 def cmd_verify(args):
     ctx = Ctx(args)
     prof = Profile(args.profile)
     fails = 0
+    emit = (lambda *a: None) if args.json else print
     # ---- 收集文本池
     pool = {}  # id -> text
     for key, p in ctx.file_targets().items():
         t = read_text(p)
         if t is not None:
             pool["file:" + key] = t
+    plan = {"checked": 0, "with_guard": 0}
     seen = {}
     for label, p in ctx.json_targets():
         _, d = load_prompts(p)
         if not d:
             continue
+        # Apply definitions from the bundle and current caches separately; older
+        # conversation snapshots must not hide a missing plan guard.
+        if not label.startswith("spill/"):
+            reminders = [x.get("template") for x in d["prompts"]
+                         if x.get("name") == "system-reminder-planmode"]
+            if reminders or label == "product.json":
+                plan["checked"] += 1
+                if reminders and all(isinstance(t, str) and "isSubAgent" in t and "planFilePath" in t
+                                     and re.search(_SIGNALS["plan_guard"], t, re.I) for t in reminders):
+                    plan["with_guard"] += 1
         for x in d["prompts"]:
             t = x.get("template")
             if isinstance(t, str):
@@ -834,10 +1009,10 @@ def cmd_verify(args):
                     pool[seen[h]] = t
     # ---- ① 试编译
     engine, errs = compile_all(ctx, pool, args.nunjucks_dir)
-    print("[①] 模板试编译  引擎: %s" % engine)
-    print("    共 %d 段（文件 %d + 去重后的 prompt %d），失败 %d" % (len(pool), sum(1 for k in pool if k.startswith("file:")), len(seen), len(errs)))
+    emit("[①] 模板试编译  引擎: %s" % engine)
+    emit("    共 %d 段（文件 %d + 去重后的 prompt %d），失败 %d" % (len(pool), sum(1 for k in pool if k.startswith("file:")), len(seen), len(errs)))
     for k, e in list(errs.items())[:20]:
-        print("    ✗ %s: %s" % (k, e))
+        emit("    ✗ %s: %s" % (k, e))
     # 引用存在性
     badinc = []
     for k, t in pool.items():
@@ -845,7 +1020,7 @@ def cmd_verify(args):
             if not include_exists(ctx, m.group(1)):
                 badinc.append("%s -> %s" % (k, m.group(1)))
     for b in badinc[:20]:
-        print("    ✗ 引用的片段不存在: " + b)
+        emit("    ✗ 引用的片段不存在: " + b)
     if errs or badinc:
         fails += 1
     # ---- ② required
@@ -863,69 +1038,58 @@ def cmd_verify(args):
         ok = (it in blob) if it.startswith("<") else (it in allvars)
         if not ok:
             lost.append(item)
-    print("[②] required.txt  共 %d 项，缺失 %d" % (len(prof.required), len(lost)))
+    emit("[②] required.txt  共 %d 项，缺失 %d" % (len(prof.required), len(lost)))
     for x in lost:
-        print("    ✗ 缺失: " + x)
+        emit("    ✗ 缺失: " + x)
     if lost:
         fails += 1
-    # ---- ④ 配置是否已套用（升级后没跑 apply，或只跑了一半，都会在这里露出来）
+    # ---- ③ 配置是否已套用（升级后没跑 apply，或只跑了一半，都会在这里露出来）
     changes, _same, missing = plan_apply(ctx, prof)
     unrev = find_unreviewed(ctx, prof)
-    print("[③] 配置是否已套用  待重放 %d 项；配置里有但找不到目标 %d 项；未审 %d 项" % (len(changes), len(missing), len(unrev)))
+    emit("[③] 配置是否已套用  待重放 %d 项；配置里有但找不到目标 %d 项；未审 %d 项" % (len(changes), len(missing), len(unrev)))
     for ch in changes[:10]:
-        print("    ✗ 与配置不一致: " + ch.note)
+        emit("    ✗ 与配置不一致: " + ch.note)
     if len(changes) > 10:
-        print("    ... 另有 %d 项" % (len(changes) - 10))
+        emit("    ... 另有 %d 项" % (len(changes) - 10))
     if changes:
         fails += 1
-    # ---- ③ trace
-    g = latest_generation(ctx)
+    # ---- ④ trace
     markers = DEFAULT_MARKERS + [m for m in prof.markers if m not in DEFAULT_MARKERS]
-    if not g:
-        print("[④] 最近一次生成: 没找到 traces/*/*.jsonl 里带输入的 generation（跳过）")
+    newest = newest_template(ctx)
+    path, sample = latest_generation(ctx, markers, newest)
+    if not sample:
+        emit("[④] 最近一次生成: 没找到 traces/*/*.jsonl 里带输入的 generation（跳过）")
     else:
-        sp, ti = g["span"], g["input"]
-        msgs, complete = parse_messages(ti)
-        sysmsgs = [m for m in msgs if isinstance(m, dict) and m.get("role") == "system"]
-        systext = "\n".join(content_text(m.get("content")) for m in sysmsgs)
-        trunc = bool((sp.get("attributes") or {}).get("tracePayloadTruncated"))
-        # 身份文件（SOUL.md 等）不在系统消息里，而是注入在第一条 user 消息的 user-context 块
-        users = [m for m in msgs if isinstance(m, dict) and m.get("role") == "user"]
-        uc = _USER_CTX.search(content_text(users[0].get("content"))) if users else None
-        uctext = uc.group(0) if uc else ""
-        if sysmsgs:
-            scope = systext + "\n" + uctext
-            desc = "系统消息 %d 条，共 %d 字符" % (len(sysmsgs), len(systext))
-            if uctext:
-                desc += "；user-context 块 %d 字符" % len(uctext)
+        if sample["system_messages"]:
+            desc = "系统消息 %d 条，共 %d 字符" % (sample["system_messages"], sample["system_chars"] or 0)
+            if sample["context_chars"]:
+                desc += "；user-context 块 %d 字符" % sample["context_chars"]
         else:
-            scope = ti
-            desc = "未能解析出系统消息（trace 输入被截断？），改为扫描整段输入 %d 字符" % len(ti)
-        started = sp.get("startedAt", "")
-        print("[④] 最近一次生成: %s  开始于 %s" % (short(g["file"]), started))
-        print("    %s%s" % (desc, "；trace 输入被截断，字符数为下限" if trunc and not sysmsgs else ""))
-        stale = False
-        try:
-            t0 = datetime.datetime.strptime(started[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp()
-            newest = max((p.stat().st_mtime for k, p in ctx.file_targets().items()), default=0)
-            newest = max(newest, ctx.product_json.stat().st_mtime if ctx.product_json.exists() else 0)
-            for pd in ctx.personal_dirs():
-                for n in PERSONAL_FILES:
-                    if (pd / n).is_file():
-                        newest = max(newest, (pd / n).stat().st_mtime)
-            stale = t0 < newest
-        except (ValueError, OSError):
-            pass
-        hits = [m for m in markers if m in scope]
+            desc = "未能解析出系统消息（trace 输入被截断？），改为扫描整段输入 %d 字符" % sample["input_chars"]
+        emit("[④] 最近一次生成: %s  开始于 %s" % (short(path), sample["started_at"] or "未知"))
+        emit("    %s%s" % (desc, "；trace 输入被截断，字符数为下限" if sample["truncated"] else ""))
+        hits = [markers[i] for i in sample["marker_hits"]]
         if hits:
-            if stale:
-                print("    ! 发现原版特征串 %s，但这次生成早于最近一次文件修改，尚未重启验证，不计失败" % hits)
+            if sample["stale"]:
+                emit("    ! 发现原版特征串 %s，但这次生成早于最近一次文件修改，尚未重启验证，不计失败" % hits)
             else:
-                print("    ✗ 发现原版特征串: %s" % hits)
+                emit("    ✗ 发现原版特征串: %s" % hits)
                 fails += 1
         else:
-            print("    原版特征串: 无（检查了 %d 个）%s" % (len(markers), "；注意这次生成早于最近的文件修改" if stale else ""))
-    print("\n结果: %s" % ("全部通过" if not fails else "有 %d 项未通过" % fails))
+            emit("    原版特征串: 无（检查了 %d 个）%s" % (len(markers), "；注意这次生成早于最近的文件修改" if sample["stale"] else ""))
+    emit("\n结果: %s" % ("全部通过" if not fails else "有 %d 项未通过" % fails))
+    if args.json:
+        _, product = load_prompts(ctx.product_json)
+        print(json.dumps({
+            "schema": 1, "version": ctx.app_version, "failures": fails,
+            "compile": {"engine": "tags" if engine.startswith("退化") else "nunjucks",
+                        "total": len(pool), "failed": len(errs), "broken_includes": len(badinc)},
+            "required": {"total": len(prof.required), "missing": lost},
+            "config": {"pending": len(changes), "missing": missing, "unreviewed": [k for _, k in unrev]},
+            "modes": mode_evidence(pool, product), "plan_guard": plan,
+            "modified_at": datetime.datetime.fromtimestamp(newest, datetime.timezone.utc).isoformat() if newest else None,
+            "sample": sample,
+        }, ensure_ascii=False))
     return 1 if fails else 0
 
 
@@ -989,6 +1153,7 @@ def main(argv=None):
     s = sub.add_parser("verify", help="试编译、检查必留项、检查最近一次生成")
     s.add_argument("--profile", required=True)
     s.add_argument("--nunjucks-dir", default=None, help="外部 nunjucks 所在目录（默认用应用自带的）")
+    s.add_argument("--json", action="store_true", help="标准输出只给验证摘要 JSON，保留原退出码")
     s.set_defaults(fn=cmd_verify)
     s = sub.add_parser("restore", help="按 manifest 还原备份")
     s.add_argument("backup_dir")

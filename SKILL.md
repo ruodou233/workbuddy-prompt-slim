@@ -15,7 +15,7 @@ description: 精简并重放 WorkBuddy（腾讯 Electron 客户端）的内置�
 2. **升级后重放**：先在副本核对差异。待重放只表示内容不同。新版有新增行为时，基于新版逐项合并；确认范围后再应用到真实安装。
    - `slim apply --profile profile --dry-run` 先预演；
    - `slim apply --profile profile` 正式写入（原件先备份到 `~/.workbuddy-slim/backups/<时间戳>/`），报告已改、找不到目标、未审三类；
-   - `slim verify --profile profile`，非零退出码就是有问题；
+   - `slim verify --profile profile`，非零退出码就是有问题。加 `--json` 仅输出结构化摘要，退出码不变。分别报告模板校验、待写对象和新会话实际效果。按版本和模式核查入口，`modes` 只反映静态线索，条件分支和实际加载来源待核。样本早于模板修改、截断或缺失时，保留上次有效值并标待核；
    - **完全退出并重启 WorkBuddy**，新开一个会话，再跑一次 `verify`，看第 ④ 项的系统消息字符数和原版特征串。
 3. **第一次建配置**：手工精简完后 `slim capture --profile profile`。如果手头有原版备份目录（按绝对路径镜像、只含被改过的文件），加 `--baseline <备份目录>`，只存改过的项，其余记进 `kept.txt`，这样没改过的工具说明书升级后仍跟随新版。
 4. **出问题**：`slim restore ~/.workbuddy-slim/backups/<时间戳>`。遇到冲突会保留现状并列出路径，其余文件照常还原。
