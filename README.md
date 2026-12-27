@@ -1,5 +1,21 @@
 # workbuddy-prompt-slim
 
+## 升级后先检查同名改写
+
+在仓库根目录使用以下命令。快照只保存名称、相对路径、摘要和长度等元数据，请放在仓库外。每次使用新的文件名。
+
+```sh
+python3 scripts/deep.py --snapshot ../before.json
+# 升级之后
+python3 scripts/deep.py --previous ../before.json --snapshot ../after.json
+```
+
+默认只读。主配置和文件按键比较，缓存按来源聚合同名内容版本，版本变化显示为增删。当前缓存与全版本目录有交叠。旧版 scan 的数量不可与此清单相加。详见 [审查记录](AUDIT.md)。
+
+`python3 scripts/deep.py --apply` 只在 5.13.2 对匹配审定摘要的主模板段落写入，独立于旧 profile。会改变应用包签名校验结果，先退出应用并在副本演练。用 `--bundle` 指向副本的 Contents/Resources/app.asar.unpacked，保留 Info.plist 和 cli/dist，另指定独立的 `--home`。按输出路径使用 `python3 scripts/slim.py restore 备份目录` 恢复。旧 watcher 可能重新覆盖，勿同时使用。重启后需要新会话核验。
+
+
+
 给 WorkBuddy（腾讯的 Electron 桌面客户端）的内置提示词做「精简 + 可重放」。
 
 ## 它解决什么问题

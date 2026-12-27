@@ -5,6 +5,22 @@ description: 精简并重放 WorkBuddy（腾讯 Electron 客户端）的内置�
 
 # WorkBuddy 提示词精简（可重放）
 
+## 升级后先检查同名改写
+
+在仓库根目录使用以下命令。快照只保存名称、相对路径、摘要和长度等元数据，请放在仓库外。每次使用新的文件名。
+
+```sh
+python3 scripts/deep.py --snapshot ../before.json
+# 升级之后
+python3 scripts/deep.py --previous ../before.json --snapshot ../after.json
+```
+
+默认只读。主配置和文件按键比较，缓存按来源聚合同名内容版本，版本变化显示为增删。当前缓存与全版本目录有交叠。旧版 scan 的数量不可与此清单相加。详见 [审查记录](AUDIT.md)。
+
+`python3 scripts/deep.py --apply` 只在 5.13.2 对匹配审定摘要的主模板段落写入，独立于旧 profile。会改变应用包签名校验结果，先退出应用并在副本演练。用 `--bundle` 指向副本的 Contents/Resources/app.asar.unpacked，保留 Info.plist 和 cli/dist，另指定独立的 `--home`。按输出路径使用 `python3 scripts/slim.py restore 备份目录` 恢复。旧 watcher 可能重新覆盖，勿同时使用。重启后需要新会话核验。
+
+
+
 把 `profile/` 作为上次审定的差异。升级后先比较新版原文、旧配置和可用的原版备份；保留用户指令、环境事实、技能发现、权限边界、模式分支和工具协议。
 
 工具是 `scripts/slim.py`（纯标准库，`/usr/bin/python3` 可跑）。下面的 `slim` 指 `python3 <本 skill 目录>/scripts/slim.py`，`profile` 指 `<本 skill 目录>/profile`（已被 `.gitignore` 忽略；格式见 `profile.example/` 和 README）。
