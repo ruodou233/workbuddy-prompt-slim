@@ -145,6 +145,22 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.workbuddy-prom
 
 作者自己的实测（WorkBuddy 5.9.3）：主会话系统提示词从约 19,600 字符压到约 550 字符；另外每次会话会整份注入 SOUL.md、IDENTITY.md 两份默认人格模板（约 2,600 字符），技能列表里也混着几十个推荐、引导类内置技能。这是旧版的个人用法，和上面 5.13.2 的单份模板统计口径不同。
 
+<!-- skill-support -->
+<a id="skill-help"></a>
+
+## 需要帮忙，或想给我提个建议？
+
+我是错误乱码。这个技能免费分享给你。
+
+精简后少问了几句废话，还是连有用的提醒也不见了？告诉我 WorkBuddy 版本和一个例子就好，不用贴提示词全文。
+
+遇到困难或想提建议，可以[在 GitHub 公开留言](https://github.com/ruodou233/workbuddy-prompt-slim/issues/new)，也欢迎直接提 PR。哪怕只留一句话也行。不用 GitHub 的话，在小红书找「错误乱码」、微信公众号找「能工智人错误乱码」，或在 B 站找「若逗道人」。
+
+不知道怎么写，就跟助手说“帮我把刚才的问题整理成给作者的留言”。先看草稿，删掉隐私再发送。只在聊天里说，我还收不到。
+
+**[查看版本](https://github.com/ruodou233/workbuddy-prompt-slim/tags)** · [更新说明](https://github.com/ruodou233/workbuddy-prompt-slim/releases)　想让助手用时自动检查，可以说“以后用这个技能时，允许检查 GitHub 上的新版”。支持运行 Python 3.9+ 的助手可用技能目录里的 `python3 -I scripts/skill_update.py --online` 读取本仓库的公开版本清单，结果按仓库在本机缓存 24 小时。GitHub 能看到请求来源，脚本不上传对话或本地文件，也不会安装更新。可以说“以后不用提示，也不要检查更新”。模型或外部服务可能另行收费。
+<!-- /skill-support -->
+
 ## 许可
 
 MIT，见 `LICENSE`。本项目与腾讯无关。完整模板从本机安装中读取，仓库不分发整套模板。
