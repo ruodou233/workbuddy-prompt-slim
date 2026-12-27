@@ -10,6 +10,8 @@ python3 scripts/deep.py --snapshot ../before.json
 python3 scripts/deep.py --previous ../before.json --snapshot ../after.json
 ```
 
+如需同时精简工作流程，用 `python3 scripts/deep.py --lean` 预览，确认后追加 `--apply`。只接受 5.13.2 已审定的原件或第一轮精简稿，按整份摘要识别。覆盖十份模板，减少不必要的追问、强制作图和重复交付指令。保留安全条款、授权、只读模式、技能调用和工具协议。每次恢复只回退一轮，按备份时间倒序回退。
+
 默认只读。主配置和文件按键比较，缓存按来源聚合同名内容版本，版本变化显示为增删。当前缓存与全版本目录有交叠。旧版 scan 的数量不可与此清单相加。详见 [审查记录](AUDIT.md)。
 
 `python3 scripts/deep.py --apply` 只在 5.13.2 对匹配审定摘要的主模板段落写入，独立于旧 profile。会改变应用包签名校验结果，先退出应用并在副本演练。用 `--bundle` 指向副本的 Contents/Resources/app.asar.unpacked，保留 Info.plist 和 cli/dist，另指定独立的 `--home`。按输出路径使用 `python3 scripts/slim.py restore 备份目录` 恢复。后台脚本只在 meta.json 记录的版本与应用版本相同时重放。手动 apply 默认没有版本限制。采用分段方案时，请勿同时重放整份配置。重启后需要新会话核验。

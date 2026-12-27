@@ -9,6 +9,7 @@ import re
 import tempfile
 
 import slim
+import lean
 
 
 def digest(s):
@@ -129,6 +130,13 @@ def reviewed(changes):
     return all(SOURCES.get(Path(k).name) == digest(old) for k,(old,_) in changes.items())
 
 
+def expressions(text, use_lean):
+    # The only interpolation that can repeat fewer times is the product label.
+    if use_lean:
+        text = text.replace('{{ productName }}', '')
+    return slim._TAG.findall(text)
+
+
 def run(args):
     ctx = slim.Ctx(args)
     data = inventory(ctx)
@@ -148,9 +156,11 @@ def run(args):
             raise SystemExit('Symlink: '+key)
         old = path.read_text(encoding='utf8')
         new = compact(old)
+        if args.lean:
+            new = lean.trim(path.name, new)
         if old == new:
             continue
-        if slim.extract_vars(old)!=slim.extract_vars(new) or slim._TAG.findall(old)!=slim._TAG.findall(new):
+        if slim.extract_vars(old)!=slim.extract_vars(new) or expressions(old,args.lean)!=expressions(new,args.lean):
             raise SystemExit('Template expressions changed: '+key)
         changes[key] = (old,new)
         total += len(old)-len(new)
@@ -166,7 +176,13 @@ def run(args):
         raise SystemExit('Incomplete checks')
     if not args.apply:
         return
-    if ctx.app_version != '5.13.2' or not reviewed(changes):
+    if args.lean:
+        approved = all(lean.REVIEWED.get(Path(k).name) == digest(compact(old))
+                       and digest(old) in (SOURCES.get(Path(k).name), lean.REVIEWED.get(Path(k).name))
+                       for k,(old,_) in changes.items())
+    else:
+        approved = reviewed(changes)
+    if ctx.app_version != '5.13.2' or not approved:
         raise SystemExit('Unreviewed version or template')
     if any(not os.access(ctx.resolve_key(key).parent, os.W_OK) for key in changes):
         raise SystemExit('Template directory is read-only. No changes made.')
@@ -193,4 +209,5 @@ if __name__ == '__main__':
     parser.add_argument('--snapshot')
     parser.add_argument('--previous')
     parser.add_argument('--apply',action='store_true')
+    parser.add_argument('--lean',action='store_true',help='Also trim workflow rules on reviewed templates')
     run(parser.parse_args())
