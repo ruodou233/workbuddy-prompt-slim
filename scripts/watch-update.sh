@@ -45,9 +45,13 @@ fi
 
 sleep "$DELAY"
 
-APPLY_OUT="$("$PY" -I "$SLIM" ${EXTRA[@]+"${EXTRA[@]}"} apply --profile "$PROFILE" 2>&1)"
+APPLY_OUT="$("$PY" -I "$SLIM" ${EXTRA[@]+"${EXTRA[@]}"} apply --require-version --profile "$PROFILE" 2>&1)"
 APPLY_RC=$?
 echo "$APPLY_OUT"
+if [ "$APPLY_RC" -eq 4 ]; then
+  notify "$APPLY_OUT"
+  exit 4
+fi
 CHANGED="$(printf '%s\n' "$APPLY_OUT" | sed -n 's/^SUMMARY changed=\([0-9]*\).*/\1/p' | tail -1)"
 CHANGED="${CHANGED:-0}"
 DENIED="$(printf '%s\n' "$APPLY_OUT" | sed -n 's/.*denied=\([0-9]*\).*/\1/p' | tail -1)"

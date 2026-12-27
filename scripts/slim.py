@@ -570,6 +570,12 @@ def find_unreviewed(ctx: Ctx, prof: Profile):
 def cmd_apply(args):
     ctx = Ctx(args)
     prof = Profile(args.profile)
+    if getattr(args, "require_version", False):
+        meta = prof._json("meta.json", {})
+        version = meta.get("app_version") if isinstance(meta, dict) else None
+        if not ctx.app_version or version != ctx.app_version:
+            print("暂停自动重放，配置版本 %s，应用版本 %s。请先审查新版差异。" % (version, ctx.app_version))
+            return 4
     changes, same, missing = plan_apply(ctx, prof)
     denied = []
     unrev = find_unreviewed(ctx, prof)
@@ -1149,6 +1155,7 @@ def main(argv=None):
     s = sub.add_parser("apply", help="把配置套到当前安装上")
     s.add_argument("--profile", required=True)
     s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--require-version", action="store_true", help="仅在配置与安装版本均已知且一致时重放")
     s.set_defaults(fn=cmd_apply)
     s = sub.add_parser("verify", help="试编译、检查必留项、检查最近一次生成")
     s.add_argument("--profile", required=True)

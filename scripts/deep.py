@@ -114,6 +114,21 @@ def compact(text):
     return BLOCK.sub(lambda m: RULES.get(digest(m[0]), m[0]), text)
 
 
+# Reviewed source templates only. A matching paragraph in a new context is insufficient.
+SOURCES = {
+    'workbuddy-craft-code-prompt.tpl': 'd36e05cce5ab86719867b14e4a40b29e9018dce84b489e96117d0fbd60f1ed6f',
+    'workbuddy-craft-coding-prompt.tpl': 'c09cc47dbe43d9355587036191e3d277b7fe322c1f0bc32018191bb44ceb6ea8',
+    'workbuddy-expert-code-prompt.tpl': 'f750753903d7af9207dc1b9b326ba85ca44d69efa029e2ea97825b38f5caa7dc',
+    'workbuddy-expert-coding-prompt.tpl': 'eccd59fa9f093b91293faa59e2bec48d7ad1f554ffd2cbb5caefe5aaeae8bbbd',
+    'workbuddy-expert-prompt.tpl': '005485937786fe3bf4405f44bd6f557e4105887676b74a92695c6a1070d01560',
+    'workbuddy-prompt.tpl': 'fa4e7442297c2a358327a7c44c24eb5fa2b98d50c38d68a192545975a9fd3959',
+}
+
+
+def reviewed(changes):
+    return all(SOURCES.get(Path(k).name) == digest(old) for k,(old,_) in changes.items())
+
+
 def run(args):
     ctx = slim.Ctx(args)
     data = inventory(ctx)
@@ -141,16 +156,18 @@ def run(args):
         total += len(old)-len(new)
         print(key,len(old),'->',len(new))
     print('Static characters removed:',total)
+    if data['errors']:
+        raise SystemExit('Incomplete inventory')
     if not changes:
         return
     engine, errors = slim.compile_all(ctx,{k:v[1] for k,v in changes.items()},None)
     print(engine,errors)
-    if errors or data['errors'] or '退化' in engine:
+    if errors or '退化' in engine:
         raise SystemExit('Incomplete checks')
     if not args.apply:
         return
-    if ctx.app_version != '5.13.2':
-        raise SystemExit('Unreviewed version')
+    if ctx.app_version != '5.13.2' or not reviewed(changes):
+        raise SystemExit('Unreviewed version or template')
     if any(not os.access(ctx.resolve_key(key).parent, os.W_OK) for key in changes):
         raise SystemExit('Template directory is read-only. No changes made.')
     with tempfile.TemporaryDirectory() as tmp:

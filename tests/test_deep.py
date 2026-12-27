@@ -40,3 +40,22 @@ class TestDeep(unittest.TestCase):
                              ['bundle/resources/templates/style/demo.md','json/product.json/main'])
             ctx.product_json.write_text('{')
             self.assertEqual(deep.inventory(ctx)['errors'],1)
+
+    def test_unreviewed_context(self):
+        self.assertFalse(deep.reviewed({'workbuddy-prompt.tpl': ('changed', 'new')}))
+        self.assertFalse(deep.reviewed({'new.tpl': ('changed', 'new')}))
+
+    def test_auto_replay_version(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as t:
+            root = Path(t)
+            bundle = root/'Resources'/'app.asar.unpacked'
+            args = ['--bundle',str(bundle),'--home',str(root/'home'),
+                    'apply','--profile',str(root/'profile'),'--require-version','--dry-run']
+            profile = root/'profile'
+            profile.mkdir()
+            self.assertEqual(deep.slim.main(args),4)
+            (root/'Info.plist').write_bytes(plistlib.dumps(dict(CFBundleShortVersionString='2')))
+            for v, rc in [('1',4), ('2',0)]:
+                (profile/'meta.json').write_text(json.dumps(dict(app_version=v)))
+                self.assertEqual(deep.slim.main(args),rc)
